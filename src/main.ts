@@ -1,10 +1,11 @@
 import { Plugin, setIcon } from "obsidian";
 
-import { NoteModify, NoteDelete, NoteRename, StartupFullNotesForceOverSync, StartupFullNotesSync } from "./lib/fs";
+import { NoteModify, NoteDelete, NoteRename, StartupFullNotesForceOverSync, StartupFullNotesSync, syncAllFilesImpl } from "./lib/fs";
 import { SettingTab, PluginSettings, DEFAULT_SETTINGS } from "./setting";
 import { GitHubClient } from "./lib/github-api";
 import { $, moment } from "./lang/lang";
-import { calculateWordCount } from "./lib/helps";
+import { AutoSyncScheduler } from "./lib/auto-sync";
+import { calculateWordCount, hashContent } from "./lib/helps";
 
 
 interface SyncSkipFiles {
@@ -36,11 +37,12 @@ export default class FastSync extends Plugin {
   // Only a real local "create" event may intentionally resurrect a deleted path.
   localCreations: Set<string> = new Set()
   deletionFlushPromise: Promise<void> | null = null
-  deletionFlushTimer: number | null = null
+  private autoSync = new AutoSyncScheduler(() => syncAllFilesImpl(this, true));
+  private layoutReady = false;
+  private startupTimer: number | null = null;
   private persistQueue: Promise<void> = Promise.resolve()
   
   isSyncInProgress: boolean = false
-  debounceTimers: Map<string, number> = new Map()
   
   syncSkipFiles: SyncSkipFiles = {}
   syncSkipDelFiles: SyncSkipFiles = {}
@@ -111,24 +113,28 @@ export default class FastSync extends Plugin {
       callback: () => StartupFullNotesSync(this),
     })
 
-    // 布局加载完成后统一执行启动同步，完成后再开启实时 watch
     this.app.workspace.onLayoutReady(() => {
-      if (
-        this.settings.syncEnabled &&
-        this.settings.githubToken &&
-        this.settings.githubOwner &&
-        this.settings.githubRepo
-      ) {
-        // 延迟 1.5 秒，等待 Obsidian 初始化完成
-        setTimeout(() => {
-          // syncAllFilesImpl 内部完成后会调用 enableWatch()
-          StartupFullNotesSync(this);
+      this.layoutReady = true;
+      this.enableWatch();
+      if (this.settings.syncEnabled && this.settings.syncIntervalSeconds > 0 &&
+          this.settings.syncOnStartup && this.isConfigured()) {
+        this.startupTimer = window.setTimeout(() => {
+          this.startupTimer = null;
+          if (this.settings.syncEnabled && this.settings.syncIntervalSeconds > 0 &&
+              this.settings.syncOnStartup && this.isConfigured()) StartupFullNotesSync(this);
         }, 1500);
-      } else {
-        // 未配置则直接开启 watch
-        this.enableWatch();
       }
+      this.configureAutoSync();
     });
+  }
+
+  private isConfigured() {
+    return !!(this.settings.githubToken && this.settings.githubOwner && this.settings.githubRepo);
+  }
+
+  private configureAutoSync() {
+    this.autoSync.configure(this.layoutReady && this.settings.syncEnabled && this.isConfigured()
+      ? this.settings.syncIntervalSeconds : 0);
   }
 
   initGitHubClient() {
@@ -137,6 +143,7 @@ export default class FastSync extends Plugin {
       // A new repository must never inherit the previous repository's deletion history.
       if (this.syncData.repository && this.syncData.repository !== repository) {
         this.syncData = { files: {}, pendingDeletes: {}, repository };
+        this.localCreations.clear();
       } else {
         this.syncData.repository = repository;
       }
@@ -150,13 +157,10 @@ export default class FastSync extends Plugin {
   }
 
   onunload() {
-    // 清理所有防抖计时器，防止插件卸载后仍有回调触发（内存泄漏）
-    this.debounceTimers.forEach(timer => clearTimeout(timer));
-    this.debounceTimers.clear();
-    if (this.deletionFlushTimer !== null) {
-      clearTimeout(this.deletionFlushTimer);
-      this.deletionFlushTimer = null;
-    }
+    this.layoutReady = false;
+    this.autoSync.stop();
+    if (this.startupTimer !== null) window.clearTimeout(this.startupTimer);
+    this.startupTimer = null;
   }
 
   updateRibbonIcon(status: boolean) {
@@ -178,6 +182,7 @@ export default class FastSync extends Plugin {
     const snapshot = JSON.parse(JSON.stringify({
       settings: this.settings,
       syncData: this.syncData,
+      localCreations: [...this.localCreations],
     }));
     this.persistQueue = this.persistQueue.catch(error => {
       console.error("Previous sync state write failed:", error);
@@ -190,11 +195,13 @@ export default class FastSync extends Plugin {
     // 兼容旧版本：旧版直接把 settings 字段铺在顶层
     const savedSettings = data.settings ?? data;
     this.settings = Object.assign({}, DEFAULT_SETTINGS, savedSettings);
+    if (![0, 30, 60, 180, 300, 600, 900, 1800].includes(this.settings.syncIntervalSeconds)) this.settings.syncIntervalSeconds = 300;
   }
 
   async saveSettings() {
     this.initGitHubClient()
     this.updateRibbonIcon(!!(this.settings.githubToken && this.settings.githubOwner && this.settings.githubRepo))
+    this.configureAutoSync();
     await this.persistData()
   }
 
@@ -205,6 +212,7 @@ export default class FastSync extends Plugin {
       pendingDeletes: data.syncData?.pendingDeletes ?? {},
       repository: data.syncData?.repository,
     };
+    this.localCreations = new Set(Array.isArray(data.localCreations) ? data.localCreations.filter((path: unknown): path is string => typeof path === "string") : []);
   }
 
   async saveSyncData() {
@@ -224,18 +232,21 @@ export default class FastSync extends Plugin {
       stats[month] = (stats[month] || 0) + wordCount;
     }
 
+    const path = `${this.app.vault.configDir}/sync-stats.json`;
+    const hash = hashContent(JSON.stringify(Object.entries(stats).sort(([a], [b]) => a.localeCompare(b))));
+    if (this.syncData.files[path]?.hash === hash) return;
     const statsJson = JSON.stringify({
       lastUpdate: Date.now(),
       monthlyStats: stats
     }, null, 2);
 
-    const path = `${this.app.vault.configDir}/sync-stats.json`;
     try {
       const existingSha = this.syncData.files[path]?.sha;
       const newSha = await this.githubClient.putFile(path, statsJson, existingSha);
       this.syncData.files[path] = {
         sha: newSha,
-        lastSync: Date.now()
+        lastSync: Date.now(),
+        hash
       };
       await this.saveSyncData();
     } catch (e) {

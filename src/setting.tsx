@@ -7,6 +7,8 @@ import { dump } from "./lib/helps";
 export interface PluginSettings {
   //是否自动上传
   syncEnabled: boolean
+  syncIntervalSeconds: number
+  syncOnStartup: boolean
   // 是否同步超过 10MB 的大文件
   syncLargeFiles: boolean
   // GitHub 配置
@@ -32,6 +34,8 @@ export interface PluginSettings {
 export const DEFAULT_SETTINGS: PluginSettings = {
   // 是否自动上传
   syncEnabled: true,
+  syncIntervalSeconds: 300,
+  syncOnStartup: true,
   // 默认跳过超过 10MB 的大文件
   syncLargeFiles: false,
   // GitHub 默认值
@@ -116,6 +120,35 @@ export class SettingTab extends PluginSettingTab {
         })
       )
 
+    new Setting(set)
+      .setName($("自动同步间隔"))
+      .setDesc($("集中同步所有文件，0 表示仅手动同步"))
+      .addDropdown(dropdown => dropdown
+        .addOption("30", $("30 秒"))
+        .addOption("60", $("1 分钟"))
+        .addOption("180", $("3 分钟"))
+        .addOption("300", $("5 分钟"))
+        .addOption("600", $("10 分钟"))
+        .addOption("900", $("15 分钟"))
+        .addOption("1800", $("30 分钟"))
+        .addOption("0", $("仅手动同步"))
+        .setValue(String(this.plugin.settings.syncIntervalSeconds))
+        .setDisabled(!this.plugin.settings.syncEnabled)
+        .onChange(async value => {
+          this.plugin.settings.syncIntervalSeconds = Number(value)
+          await this.plugin.saveSettings()
+          this.display()
+        }))
+    new Setting(set)
+      .setName($("启动时同步"))
+      .setDesc($("启动 Obsidian 时立即同步，仅手动模式下不执行"))
+      .addToggle(toggle => toggle
+        .setValue(this.plugin.settings.syncOnStartup)
+        .setDisabled(!this.plugin.settings.syncEnabled || this.plugin.settings.syncIntervalSeconds === 0)
+        .onChange(async value => {
+          this.plugin.settings.syncOnStartup = value
+          await this.plugin.saveSettings()
+        }))
     new Setting(set)
       .setName($("同步大文件"))
       .setDesc($("开启后同步超过 10MB 的文件，单文件仍受 GitHub API 100MB 上限限制"))

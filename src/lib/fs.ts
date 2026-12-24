@@ -28,97 +28,12 @@ export const NoteModify = function (file: TAbstractFile, plugin: FastSync, event
   if (isInternalSyncPath(file.path, plugin)) return;
   if (createdLocally) plugin.localCreations.add(file.path);
 
-  // 1. 文件大小限制：默认 10MB；开启大文件同步后最高 100MB
-  if (isFileTooLarge(file.stat.size, plugin)) {
-    new Notice(`File too large (>${getMaxFileSizeLabel(plugin)}): ${file.path}. Skipped sync.`);
-    return;
-  }
-
-  // 2. 防抖处理
-  if (plugin.debounceTimers.has(file.path)) {
-    clearTimeout(plugin.debounceTimers.get(file.path));
-  }
-
-  const timer = window.setTimeout(() => {
-    void (async () => {
-      plugin.debounceTimers.delete(file.path);
-      await performSync(file, plugin);
-    })();
-  }, 5000); // 5秒防抖
-
-  plugin.debounceTimers.set(file.path, timer);
-};
-
-const performSync = async (file: TFile, plugin: FastSync) => {
-  if (plugin.syncData.pendingDeletes[file.path] ||
-      plugin.app.vault.getAbstractFileByPath(file.path) !== file) return;
-  plugin.addIgnoredFile(file.path);
-  try {
-    // A remote tombstone beats a stale local modify. Only an actual local
-    // CREATE event permits an intentional same-name resurrection.
-    const remoteDeletions = await plugin.githubClient.getRemoteDeletions();
-    if (Object.prototype.hasOwnProperty.call(remoteDeletions, file.path)) {
-      if (!plugin.localCreations.has(file.path)) {
-        console.warn("Refusing to resurrect remotely deleted file:", file.path);
-        return;
-      }
-      await plugin.githubClient.updateRemoteDeletions([], [file.path]);
-    }
-    if (plugin.syncData.pendingDeletes[file.path] ||
-        plugin.app.vault.getAbstractFileByPath(file.path) !== file) return;
-
-    const isMarkdown = file.extension === "md";
-
-    let content: string | ArrayBuffer;
-    let currentHash: string;
-
-    if (isMarkdown) {
-      content = await plugin.app.vault.read(file);
-      currentHash = hashContent(content);
-    } else {
-      content = await plugin.app.vault.readBinary(file);
-      // 对二进制文件使用简单的摘要校验
-      currentHash = file.stat.size + "_" + file.stat.mtime;
-    }
-
-    // 3. 检查内容是否真正变化 (对比缓存的哈希)
-    if (plugin.syncData.files[file.path]?.hash === currentHash && !plugin.localCreations.has(file.path)) {
-      dump(`No content change for ${file.path}, skip sync.`);
-      return;
-    }
-
-    if (plugin.syncData.pendingDeletes[file.path] ||
-        plugin.app.vault.getAbstractFileByPath(file.path) !== file) return;
-
-    const sha = plugin.syncData.files[file.path]?.sha;
-    const newSha = await plugin.githubClient.putFile(file.path, content, sha);
-
-    plugin.syncData.files[file.path] = {
-      sha: newSha,
-      lastSync: Date.now(),
-      hash: currentHash
-    };
-    await plugin.saveSyncData();
-    // A delete may have arrived while this PUT request was in flight.
-    // Preserve the tombstone and remove any accidentally re-uploaded file.
-    if (plugin.syncData.pendingDeletes[file.path] ||
-        plugin.app.vault.getAbstractFileByPath(file.path) !== file) {
-      plugin.syncData.pendingDeletes[file.path] ??= Date.now();
-      await plugin.saveSyncData();
-      await flushPendingDeletes(plugin);
-      return;
-    }
-    dump(`Synced ${file.path} to GitHub`, newSha);
-
-  } catch (error) {
-    console.error("Sync failed:", error);
-    new Notice(`Sync failed for ${file.path}: ${error.message}`);
-  } finally {
-    plugin.localCreations.delete(file.path);
-    plugin.removeIgnoredFile(file.path);
+  // Ordinary changes are read from the Vault at the next scheduled/manual sync.
+  if (createdLocally) {
+    delete plugin.syncData.pendingDeletes[file.path];
+    void plugin.saveSyncData().catch(error => console.error("Cannot save local creation:", error));
   }
 };
-
 
 /** The dashboard's generated statistics file is not a Vault note. */
 const isInternalSyncPath = (path: string, plugin: FastSync): boolean =>
@@ -251,12 +166,13 @@ export const NoteDelete = async function (
   plugin: FastSync,
   eventEnter: boolean = false
 ) {
+  if (eventEnter && !plugin.isWatchEnabled && !plugin.isSyncInProgress) return;
   if (eventEnter && !plugin.settings.syncEnabled) return;
   if (!plugin.githubClient) return;
 
   const targets = file instanceof TFile
     ? [file.path]
-    : [...Object.keys(plugin.syncData.files), ...Object.keys(plugin.syncData.pendingDeletes)]
+    : [...Object.keys(plugin.syncData.files), ...Object.keys(plugin.syncData.pendingDeletes), ...plugin.localCreations]
         .filter(path => path.startsWith(file.path + "/"));
 
   let queued = false;
@@ -264,10 +180,6 @@ export const NoteDelete = async function (
     if (isInternalSyncPath(path, plugin)) continue;
     // Only our own remote->local trash operations are excluded.
     if (eventEnter && plugin.remoteDeletionPaths.has(path)) continue;
-    if (plugin.debounceTimers.has(path)) {
-      clearTimeout(plugin.debounceTimers.get(path));
-      plugin.debounceTimers.delete(path);
-    }
     plugin.syncData.pendingDeletes[path] = Date.now();
     plugin.localCreations.delete(path);
     queued = true;
@@ -275,79 +187,33 @@ export const NoteDelete = async function (
 
   if (!queued) return;
   await plugin.saveSyncData();
-  if (!plugin.isSyncInProgress) {
-    // Coalesce rapid folder deletions into one batch.
-    if (plugin.deletionFlushTimer !== null) clearTimeout(plugin.deletionFlushTimer);
-    plugin.deletionFlushTimer = window.setTimeout(() => {
-      plugin.deletionFlushTimer = null;
-      void flushPendingDeletes(plugin).catch(error => console.error("Batch delete failed:", error));
-    }, 800);
-  }
+  // Defer remote deletion until scheduled or manual sync.
 };
 
 export const NoteRename = async function (file: TAbstractFile, oldfile: string, plugin: FastSync, eventEnter: boolean = false) {
-  if (!(file instanceof TFile)) {
-    // Obsidian may emit one rename event for an entire folder, not one per
-    // descendant. Queue old names and upload actual files at their new paths.
-    if (eventEnter && (!plugin.isWatchEnabled || !plugin.settings.syncEnabled)) return;
-    const descendants = Object.keys(plugin.syncData.files)
-      .filter(path => path.startsWith(oldfile + "/"));
-    for (const path of descendants) {
-      plugin.syncData.pendingDeletes[path] = Date.now();
-    }
-    if (descendants.length) {
-      await plugin.saveSyncData();
-      await flushPendingDeletes(plugin);
+  if (eventEnter && (!plugin.isWatchEnabled || !plugin.settings.syncEnabled)) return;
+  if (!plugin.githubClient || oldfile === file.path) return;
+  if (file instanceof TFile) {
+    if (isInternalSyncPath(file.path, plugin)) return;
+    if (!isInternalSyncPath(oldfile, plugin)) plugin.syncData.pendingDeletes[oldfile] = Date.now();
+    plugin.localCreations.delete(oldfile);
+    plugin.localCreations.add(file.path);
+    delete plugin.syncData.pendingDeletes[file.path];
+  } else {
+    for (const path of new Set([...Object.keys(plugin.syncData.files), ...plugin.localCreations])) {
+      if (path.startsWith(oldfile + "/") && !isInternalSyncPath(path, plugin)) {
+        plugin.syncData.pendingDeletes[path] = Date.now();
+        plugin.localCreations.delete(path);
+      }
     }
     for (const moved of plugin.app.vault.getFiles()) {
-      if (moved.path.startsWith(file.path + "/")) NoteModify(moved, plugin, true, true);
+      if (moved.path.startsWith(file.path + "/") && !isInternalSyncPath(moved.path, plugin)) {
+        plugin.localCreations.add(moved.path);
+        delete plugin.syncData.pendingDeletes[moved.path];
+      }
     }
-    return;
   }
-  if (!plugin.isWatchEnabled && eventEnter) return;
-  if (eventEnter && !plugin.settings.syncEnabled) return;
-  if (!plugin.githubClient) return;
-  if (isFileTooLarge(file.stat.size, plugin)) {
-    new Notice(`File too large (>${getMaxFileSizeLabel(plugin)}): ${file.path}. Skipped sync.`);
-    return;
-  }
-
-  plugin.addIgnoredFile(file.path);
-  try {
-    // 1. Queue the old path even if its SHA was never cached.
-    if (oldfile !== file.path) {
-      plugin.syncData.pendingDeletes[oldfile] = Date.now();
-      await plugin.saveSyncData();
-      await flushPendingDeletes(plugin);
-    }
-
-    // 2. 上传新路径
-    const isMarkdown = file.extension === "md";
-    let content: string | ArrayBuffer;
-    let currentHash: string;
-
-    if (isMarkdown) {
-      content = await plugin.app.vault.read(file);
-      currentHash = hashContent(content);
-    } else {
-      content = await plugin.app.vault.readBinary(file);
-      currentHash = file.stat.size + "_" + file.stat.mtime;
-    }
-
-    await plugin.githubClient.updateRemoteDeletions([], [file.path]);
-    const newSha = await plugin.githubClient.putFile(file.path, content);
-    plugin.syncData.files[file.path] = {
-      sha: newSha,
-      lastSync: Date.now(),
-      hash: currentHash
-    };
-    await plugin.saveSyncData();
-    dump(`Renamed ${oldfile} -> ${file.path}`);
-  } catch (error) {
-    console.error("Rename failed:", error);
-  } finally {
-    plugin.removeIgnoredFile(file.path);
-  }
+  await plugin.saveSyncData();
 };
 
 /**
@@ -394,8 +260,7 @@ export async function overrideRemoteAllFilesImpl(plugin: FastSync): Promise<void
        };
     }
     await plugin.saveSyncData();
-    // B6: updateStats 异步执行，不阻塞主流程
-    plugin.updateStats().catch(e => console.error("Stats update failed:", e));
+    await plugin.updateStats().catch(e => console.error("Stats update failed:", e));
     new Notice("All assets synced to GitHub");
   } catch (error) {
     console.error("Force sync failed:", error);
@@ -411,13 +276,12 @@ export const StartupFullNotesForceOverSync = (plugin: FastSync): void => {
   void overrideRemoteAllFilesImpl(plugin);
 };
 
-export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
+export async function syncAllFilesImpl(plugin: FastSync, quiet = false): Promise<void> {
   if (plugin.isSyncInProgress) return;
   if (!plugin.githubClient) return;
 
   plugin.isSyncInProgress = true;
-  plugin.disableWatch();
-
+  // Keep observing local events during normal sync; ignore remote writes by path.
   try {
     const remoteTree = await plugin.githubClient.getTree();
     const remoteDeletions = await plugin.githubClient.getRemoteDeletions();
@@ -425,13 +289,13 @@ export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
       throw new Error("GitHub returned a truncated tree; refusing to infer deletions.");
     }
     const allRemoteFilesMap = new Map<string, string>(
-      remoteTree.tree.filter(node => node.type === "blob" && node.path !== REMOTE_DELETIONS_FILE).map(node => [node.path, node.sha] as [string, string])
+      remoteTree.tree.filter(node => node.type === "blob" && !isInternalSyncPath(node.path, plugin)).map(node => [node.path, node.sha] as [string, string])
     );
     // 同步 GitHub 仓库中的所有文件；Markdown 以文字处理，其余文件以 binary 处理。
     // 默认跳过 >10MB；开启“大文件同步”后允许到 GitHub Contents API 的 100MB 上限。
     const maxFileSize = getMaxFileSize(plugin);
     const remoteFiles = remoteTree.tree.filter((node: GitHubTreeNode) => {
-      return node.type === "blob" && node.path !== REMOTE_DELETIONS_FILE &&
+      return node.type === "blob" && !isInternalSyncPath(node.path, plugin) &&
         (node.size === undefined || node.size <= maxFileSize);
     });
     const remoteFilesMap = new Map<string, string>(remoteFiles.map((f: GitHubTreeNode) => [f.path, f.sha] as [string, string]));
@@ -443,7 +307,7 @@ export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
     // The shared journal is authoritative even on a new device that has no
     // local file history. This prevents stale local files being re-uploaded.
     for (const path of Object.keys(remoteDeletions)) {
-      if (plugin.localCreations.has(path)) {
+      if (plugin.localCreations.has(path) && localFilesMap.has(path)) {
         // A real local create event is an explicit intention to restore.
         await plugin.githubClient.updateRemoteDeletions([], [path]);
         delete remoteDeletions[path];
@@ -481,7 +345,7 @@ export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
       if (!localFile && remoteSha) {
         // File disappeared locally while the app was closed or watching was off.
         plugin.syncData.pendingDeletes[path] ??= Date.now();
-      } else if (localFile && !remoteSha) {
+      } else if (localFile && !remoteSha && !plugin.localCreations.has(path)) {
         // Another device deleted this previously-synced file from GitHub.
         // Obsidian trash (rather than permanent deletion) permits recovery.
         plugin.remoteDeletionPaths.add(path);
@@ -508,6 +372,7 @@ export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
 
     // 1. 下拉远端变更
     let step1Count = 0;
+    let conflicts = 0;
     for (const [path, remoteSha] of Array.from(remoteFilesMap.entries())) {
       if (plugin.syncData.pendingDeletes[path] ||
           Object.prototype.hasOwnProperty.call(remoteDeletions, path)) continue;
@@ -515,10 +380,28 @@ export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
         const localFile = localFilesMap.get(path);
         const localState = plugin.syncData.files[path];
 
-        const isLocalFileEmpty = localFile && localFile.stat.size === 0;
+        if (localFile && plugin.localCreations.has(path)) continue;
+        const isLocalFileEmpty = localFile && localFile.stat.size === 0 && !localState;
+        if (localFile && localState?.hash && localState.sha !== remoteSha) {
+          const currentHash = localFile.extension === "md"
+            ? hashContent(await plugin.app.vault.read(localFile))
+            : localFile.stat.size + "_" + localFile.stat.mtime;
+          if (currentHash !== localState.hash) {
+            protectedFromUpload.add(path);
+            conflicts++;
+            continue;
+          }
+        }
         
         if (!localFile || (localState && localState.sha !== remoteSha) || isLocalFileEmpty) {
+          const initialMtime = localFile?.stat.mtime;
           const remoteData = await plugin.githubClient.getFile(path);
+          if (plugin.syncData.pendingDeletes[path] || plugin.localCreations.has(path) ||
+              (localFile && (plugin.app.vault.getAbstractFileByPath(path) !== localFile || localFile.stat.mtime !== initialMtime)) ||
+              (!localFile && plugin.app.vault.getAbstractFileByPath(path))) {
+            protectedFromUpload.add(path);
+            continue;
+          }
           if (remoteData) {
             if (isFileTooLarge(remoteData.size, plugin)) continue;
 
@@ -586,7 +469,10 @@ export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
         }
       } catch (fileError) {
         // 单个文件失败不中断整个同步
+        protectedFromUpload.add(path);
         console.error(`Step1 failed for ${path}:`, fileError);
+      } finally {
+        plugin.removeIgnoredFile(path);
       }
     }
 
@@ -617,6 +503,7 @@ export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
           currentHash = file.stat.size + "_" + file.stat.mtime;
         }
 
+        if (plugin.syncData.pendingDeletes[file.path] || plugin.app.vault.getAbstractFileByPath(file.path) !== file) continue;
         if (!remoteSha) {
           // 远端没有 → 新增文件，直接上传
           const newSha = await plugin.githubClient.putFile(file.path, content);
@@ -626,7 +513,7 @@ export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
             hash: currentHash
           };
           step2Push++;
-        } else if (!localState || localState.hash !== currentHash) {
+        } else if (!localState || localState.hash !== currentHash || plugin.localCreations.has(file.path)) {
           // B2: 远端有、但本地内容发生了变化 → 推送本地改动
           const newSha = await plugin.githubClient.putFile(file.path, content, remoteSha);
           plugin.syncData.files[file.path] = {
@@ -644,6 +531,7 @@ export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
           };
           step2Skip++;
         }
+        if (!plugin.syncData.pendingDeletes[file.path] && plugin.app.vault.getAbstractFileByPath(file.path) === file) plugin.localCreations.delete(file.path);
       } catch (fileError) {
         // 单个文件失败不中断整个同步
         console.error(`Step2 failed for ${file.path}:`, fileError);
@@ -654,9 +542,9 @@ export async function syncAllFilesImpl(plugin: FastSync): Promise<void> {
     // Catch user deletes that arrived while the pull/push steps were running.
     await flushPendingDeletes(plugin, remoteFilesMap);
     await plugin.saveSyncData();
-    // B6: updateStats 异步执行，不阻塞主同步流程
-    plugin.updateStats().catch(e => console.error("Stats update failed:", e));
-    new Notice("Sync completed");
+    await plugin.updateStats().catch(e => console.error("Stats update failed:", e));
+    if (conflicts) new Notice(`Sync: ${conflicts} conflicting local/remote edits preserved. Resolve manually.`);
+    if (!quiet || step1Count || step2Push || step2Fail) new Notice(`Sync completed${step2Fail ? ` (${step2Fail} uploads failed)` : ""}`);
   } catch (error) {
     console.error("Sync failed:", error);
     // B3: 同步失败时弹出通知

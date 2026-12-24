@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.11 — 2026-12-24
+
+- Configurable Vault-wide sync interval (default 5 minutes, 30 seconds to 30 minutes or manual-only); optional startup sync.
+- Defer creates, modifications, deletes and renames to scheduled/manual reconciliation, persist explicit creation intent, and retain the deletion journal.
+- Avoid overlapping runs and unchanged statistics uploads; preserve known simultaneous local/remote edits for manual resolution.
+
 ## 1.0.10 — 2026-11-05
 
 ### Fixed: bulk deletion conflicts and files returning after deletion

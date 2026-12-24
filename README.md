@@ -19,7 +19,7 @@ Unlike traditional Git-based plugins, this tool interacts directly with the GitH
 ### ✨ Key Features
 
 -   **Native Mobile Support**: Full compatibility with iOS and Android without requiring Git binaries.
--   **Real-time Auto-Sync**: Intelligent event listening triggers synchronization on file modification with a 5-second debounce to optimize API usage.
+-   **Configurable Auto-Sync**: One Vault-wide timer (default 5 minutes) syncs local and remote changes together. Choose 30 seconds to 30 minutes or manual-only mode.
 -   **Serverless Architecture**: No middle-man server required. Your data goes directly to your private GitHub repository.
 -   **Conflict Resolution**: Built-in hash-based change detection to minimize sync conflicts.
 -   **All File Types**: Syncs Markdown as text and all other Vault files as binary data.
@@ -49,7 +49,7 @@ Unlike traditional Git-based plugins, this tool interacts directly with the GitH
     -   **Owner**: Your GitHub username.
     -   **Repo**: Your private notes repository name.
     -   **Branch**: Typically `main`.
-3.  **Sync Options**: Enable "Auto Sync" for the real-time experience.
+3.  **Sync Options**: Enable synchronization and choose an interval (default 5 minutes). Manual-only disables all automatic sync; Sync on Startup can be disabled separately. The timer runs while Obsidian is active; mobile suspension can delay it. GitHub writes still use individual Contents API commits.
 4.  **Large Files**: "Sync large files" is disabled by default. When enabled, files larger than 10MB can be synchronized, up to 100MB per file. Large files consume more memory and API bandwidth, especially on mobile devices.
 
 ## ❓ FAQ
@@ -69,7 +69,7 @@ For detailed information about synchronization mechanisms, incremental sync, and
 ### ✨ 核心特性
 
 -   **原生移动端支持**：完美适配 iOS 和 Android，无需复杂的 Git 环境配置。
--   **实时自动同步**：智能监听文件修改事件，内置 5 秒防抖（Debounce）逻辑，平衡实时性与 API 调用额度。
+-   **实时自动同步**：默认每 5 分钟集中同步，可自定义间隔或仅手动同步。
 -   **无服务器架构**：数据直接点对点传输至您的私有 GitHub 仓库，隐私安全。
 -   **冲突检测**：基于内容哈希的智能检测，最大限度减少同步冲突。
 -   **所有文件类型**：Markdown 以文本方式同步，Vault 内其他文件统一以二进制方式同步。

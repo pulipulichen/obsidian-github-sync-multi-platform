@@ -52,7 +52,7 @@ globalThis.__request = async ({ url, method = "GET", body }) => {
 
 const source = await build({
   stdin: {
-    contents: 'export { GitHubClient, REMOTE_DELETIONS_FILE } from "./src/lib/github-api.ts"; export { flushPendingDeletes, syncAllFilesImpl } from "./src/lib/fs.ts";',
+    contents: 'export { GitHubClient, REMOTE_DELETIONS_FILE } from "./src/lib/github-api.ts"; export { flushPendingDeletes, syncAllFilesImpl, NoteModify, NoteDelete, NoteRename } from "./src/lib/fs.ts"; export { AutoSyncScheduler } from "./src/lib/auto-sync.ts"; export { TFile } from "obsidian";',
     resolveDir: process.cwd(), sourcefile: "entry.ts", loader: "ts",
   },
   platform: "node", format: "esm", bundle: true, write: false,
@@ -68,7 +68,7 @@ const source = await build({
   }],
 });
 const code = Buffer.from(source.outputFiles[0].contents).toString("base64");
-const { GitHubClient, REMOTE_DELETIONS_FILE, flushPendingDeletes, syncAllFilesImpl } =
+const { GitHubClient, REMOTE_DELETIONS_FILE, flushPendingDeletes, syncAllFilesImpl, NoteModify, NoteDelete, NoteRename, AutoSyncScheduler, TFile } =
   await import("data:text/javascript;base64," + code);
 
 const newClient = () => new GitHubClient({
@@ -86,9 +86,9 @@ const newPlugin = (client, local = new Map()) => {
     } },
     settings: { syncEnabled: true, syncLargeFiles: false },
     syncData: { files: {}, pendingDeletes: {} },
-    localCreations: new Set(), remoteDeletionPaths: new Set(),
+    localCreations: new Set(), remoteDeletionPaths: new Set(), ignoredFiles: new Set(), isWatchEnabled: true,
     deletionFlushPromise: null, isSyncInProgress: false,
-    disableWatch() {}, enableWatch() {},
+    disableWatch() {}, enableWatch() {}, removeIgnoredFile() {},
     async saveSyncData() {}, async updateStats() {},
   };
   return { plugin, trashed };
@@ -145,3 +145,55 @@ await assert.rejects(() => client.getRemoteDeletions(), /Cannot read deletion jo
 db.set(REMOTE_DELETIONS_FILE, original);
 
 console.log("Bulk deletion and cross-device sync regression checks passed.");
+
+db.clear();
+const file = Object.assign(new TFile(), {path: "queued.md", extension: "md", stat: {size: 5, mtime: 1}});
+const files = new Map([[file.path, file]]);
+const queued = newPlugin(newClient(), files).plugin;
+queued.app.vault.read = async () => "hello";
+const before = seq;
+NoteModify(file, queued, true, true);
+assert.equal(seq, before, "Create event wrote immediately");
+await syncAllFilesImpl(queued, true);
+assert(db.has("queued.md"), "Queued creation not uploaded");
+assert(!queued.localCreations.has("queued.md"));
+files.delete("queued.md");
+await NoteDelete(file, queued, true);
+assert(db.has("queued.md"), "Delete event wrote immediately");
+await flushPendingDeletes(queued);
+assert(!db.has("queued.md"));
+const renamed = Object.assign(new TFile(), {path: "renamed.md", extension: "md", stat: {size: 5, mtime: 1}});
+files.set(renamed.path, renamed);
+const beforeRename = seq;
+await NoteRename(renamed, "old.md", queued, true);
+assert.equal(seq, beforeRename, "Rename event wrote immediately");
+assert(queued.localCreations.has("renamed.md") && queued.syncData.pendingDeletes["old.md"]);
+let ticks = 0, id = 0;
+const timers = new Map();
+const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+globalThis.setTimeout = (callback, ms) => { timers.set(++id, {callback, ms}); return id; };
+globalThis.clearTimeout = id => timers.delete(id);
+try {
+  const scheduler = new AutoSyncScheduler(async () => { ticks++; });
+  scheduler.configure(300);
+  assert.equal(timers.size, 1);
+  assert.equal([...timers.values()][0].ms, 300000);
+  scheduler.configure(300);
+  assert.equal(timers.size, 1);
+  const [key, timer] = [...timers.entries()][0];
+  timers.delete(key);
+  await timer.callback();
+  assert.equal(ticks, 1);
+  assert.equal(timers.size, 1);
+  scheduler.configure(60);
+  assert.equal([...timers.values()][0].ms, 60000);
+  scheduler.configure(0);
+  assert.equal(timers.size, 0);
+  scheduler.configure(30);
+  scheduler.stop();
+  assert.equal(timers.size, 0);
+} finally {
+  globalThis.setTimeout = realSet;
+  globalThis.clearTimeout = realClear;
+}
+console.log("Scheduled sync and deferred events passed.");

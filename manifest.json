@@ -1,9 +1,9 @@
 {
   "id": "github-sync-multi-platform",
   "name": "GitHub Sync (Multi-Platform)",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "minAppVersion": "1.6.5",
-  "description": "Sync your notes to GitHub with real-time file monitoring, supporting desktop and mobile.",
+  "description": "Configurable interval note synchronization with GitHub API, supporting desktop and mobile.",
   "author": "thiter",
   "authorUrl": "https://github.com/thiter",
   "isDesktopOnly": false
