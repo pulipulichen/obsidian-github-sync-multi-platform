@@ -6,6 +6,7 @@
 - Apply exclusions to normal, scheduled and overwrite sync, including pending and shared deletion records. Preserve previously excluded paths when they are re-included; compare both copies and defer divergent contents.
 - Add integration regression tests to CI for hidden rule files, independent negations, conflicts, failures, interrupted deletes and re-inclusion. Local simulated sync tests and bundle build passed; real Android, iOS and desktop app testing is still pending.
 - The local environment's offline `pnpm install --frozen-lockfile --lockfile-only` could not resolve `@codemirror/state` metadata (`ERR_PNPM_NO_OFFLINE_META`). The configured GitHub Actions build uses the repository lockfile and normal package access.
+- Release verification: commit `74aec56269d06fa545166af5605d7d4bd0478631`; Build plugin run [52206059404](https://github.com/pulipulichen/obsidian-github-sync-multi-platform/actions/runs/52206059404) and Validate Obsidian plugin run [52206059322](https://github.com/pulipulichen/obsidian-github-sync-multi-platform/actions/runs/52206059322) both succeeded. Published assets: [Release 1.0.12](https://github.com/pulipulichen/obsidian-github-sync-multi-platform/releases/tag/1.0.12).
 
 ## 1.0.11 — 2026-12-24
 
