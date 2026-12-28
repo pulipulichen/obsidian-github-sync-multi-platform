@@ -11,6 +11,9 @@ export interface PluginSettings {
   syncOnStartup: boolean
   // 是否同步超过 10MB 的大文件
   syncLargeFiles: boolean
+  excludedPatterns: string
+  useGitignore: boolean
+  gitignorePath: string
   // GitHub 配置
   githubOwner: string
   githubRepo: string
@@ -38,6 +41,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   syncOnStartup: true,
   // 默认跳过超过 10MB 的大文件
   syncLargeFiles: false,
+  excludedPatterns: "",
+  useGitignore: false,
+  gitignorePath: ".gitignore",
   // GitHub 默认值
   githubOwner: "",
   githubRepo: "",
@@ -158,6 +164,41 @@ export class SettingTab extends PluginSettingTab {
           await this.plugin.saveSettings()
         })
       )
+
+    new Setting(set).setName($("排除同步")).setHeading()
+    new Setting(set)
+      .setName($("本机排除规则"))
+      .setDesc($("每行一条 Git 忽略规则，仅保存在本机；任一规则来源排除即跳过。"))
+      .addTextArea(text => {
+        text.inputEl.rows = 5
+        text.setPlaceholder("private.md\n*.pdf\ntemp/")
+          .setValue(this.plugin.settings.excludedPatterns)
+          .onChange(async value => {
+            this.plugin.settings.excludedPatterns = value
+            await this.plugin.saveSettings()
+          })
+      })
+    new Setting(set)
+      .setName($("使用共享忽略文件"))
+      .setDesc($("先同步并应用忽略文件，再处理其他文件；规则文件冲突时暂停同步。"))
+      .addToggle(toggle => toggle
+        .setValue(this.plugin.settings.useGitignore)
+        .onChange(async value => {
+          this.plugin.settings.useGitignore = value
+          await this.plugin.saveSettings()
+          this.display()
+        }))
+    new Setting(set)
+      .setName($("忽略文件路径"))
+      .setDesc($("相对于 Vault 根目录；规则按文件所在目录解析。排除该文件会阻止跨设备共享。"))
+      .addText(text => text
+        .setPlaceholder(".gitignore")
+        .setValue(this.plugin.settings.gitignorePath)
+        .setDisabled(!this.plugin.settings.useGitignore)
+        .onChange(async value => {
+          this.plugin.settings.gitignorePath = value
+          await this.plugin.saveSettings()
+        }))
 
     new Setting(set)
       .setName("| " + $("远端"))

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.12 — 2026-12-28
+
+- Issue #2: add per-device Git ignore patterns and an optional, Vault-relative shared ignore file. Sync the shared file before ordinary files and stop when it is unreadable or either copy has conflicting edits.
+- Apply exclusions to normal, scheduled and overwrite sync, including pending and shared deletion records. Preserve previously excluded paths when they are re-included; compare both copies and defer divergent contents.
+- Add integration regression tests to CI for hidden rule files, independent negations, conflicts, failures, interrupted deletes and re-inclusion. Local simulated sync tests and bundle build passed; real Android, iOS and desktop app testing is still pending.
+- The local environment's offline `pnpm install --frozen-lockfile --lockfile-only` could not resolve `@codemirror/state` metadata (`ERR_PNPM_NO_OFFLINE_META`). The configured GitHub Actions build uses the repository lockfile and normal package access.
+
 ## 1.0.11 — 2026-12-24
 
 - Configurable Vault-wide sync interval (default 5 minutes, 30 seconds to 30 minutes or manual-only); optional startup sync.

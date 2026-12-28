@@ -125,6 +125,17 @@ export class GitHubClient {
     });
   }
 
+  /** Rules are never retried with a newer SHA: that would overwrite a concurrent edit. */
+  async putFileIfUnchanged(path: string, content: string, sha?: string): Promise<string> {
+    return this.enqueueWrite(async () => {
+      const response = await this._doPutRequest(path, content, sha);
+      if (response.status === 200 || response.status === 201) {
+        return (response.json as { content: { sha: string } }).content.sha;
+      }
+      throw new Error(`Cannot safely synchronize ${path}: HTTP ${response.status}; check for a concurrent edit and retry.`);
+    });
+  }
+
   private async _doPutRequest(
     path: string,
     content: string | ArrayBuffer,

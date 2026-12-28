@@ -51,6 +51,7 @@ Unlike traditional Git-based plugins, this tool interacts directly with the GitH
     -   **Branch**: Typically `main`.
 3.  **Sync Options**: Enable synchronization and choose an interval (default 5 minutes). Manual-only disables all automatic sync; Sync on Startup can be disabled separately. The timer runs while Obsidian is active; mobile suspension can delay it. GitHub writes still use individual Contents API commits.
 4.  **Large Files**: "Sync large files" is disabled by default. When enabled, files larger than 10MB can be synchronized, up to 100MB per file. Large files consume more memory and API bandwidth, especially on mobile devices.
+5.  **Exclusions**: Enter one device-specific Git ignore rule per line, or enable a shared `.gitignore` at the Vault root (or another Vault-relative path). Enable the shared file on every device before syncing. Each source is evaluated independently; a path excluded by either is skipped. Conflicting or unreadable rule files stop synchronization. Existing remote files are preserved, not removed.
 
 ## ❓ FAQ
 
@@ -119,7 +120,7 @@ For detailed information about synchronization mechanisms, incremental sync, and
 ### ✨ 核心功能
 
 -   **原生行動裝置支援**：支援 iOS 與 Android，不需要 Git 執行檔。
--   **即時自動同步**：監聽檔案建立、修改、重新命名與刪除事件，並使用 5 秒 Debounce 減少不必要的 API 呼叫。
+-   **自動同步**：監聽檔案變更，依設定的間隔集中同步；預設為 5 分鐘，也可改為僅手動同步。
 -   **雙向完整同步**：啟動外掛、點擊側邊同步按鈕或執行「同步全部筆記」時，會先 Pull GitHub 的變更，再 Push 本機變更。
 -   **所有檔案類型**：Markdown（`.md`）以文字方式同步；PDF、Canvas、Base、JSON、CSV、圖片、Office 文件等其他 Vault 檔案則以 Binary 方式同步。
 -   **大檔案同步開關**：預設只同步單一檔案不超過 10 MB；可在外掛設定中開啟「同步大檔案」，允許同步超過 10 MB 的檔案，單一檔案最高仍受 GitHub Contents API 100 MB 限制。
@@ -189,6 +190,21 @@ GitHub → Pull 遠端變更
        ↓
 本機 → Push 新增或修改的檔案
 ```
+
+## 🚫 排除同步
+
+在外掛設定的「排除同步」區塊中：
+
+1. 「本裝置的排除規則」每行填一條，例如 `私密筆記.md`、`*.pdf` 或 `暫存/`。這些設定儲存在該裝置，不會由本外掛同步到其他裝置。
+2. 如要在裝置間共用規則，開啟「使用共用忽略檔案」，路徑預設為 Vault 根目錄的 `.gitignore`。可改成 Vault 內的相對路徑；規則以該檔案所在資料夾為基準。
+3. 每台裝置都要開啟共用忽略檔案並選擇相同路徑，再執行同步。新裝置會先取得規則檔，才同步其他檔案；規則檔僅存在本機時會先上傳。
+
+支援 Git ignore 的 `*`、`**`、`/`、註解及 `!` 反向規則。兩個來源各自依順序判斷，任一來源排除就會跳過，某個來源的 `!` 不會取消另一個來源的排除。自動、手動與覆蓋遠端同步都套用排除規則。
+
+- 本機與 GitHub 的規則檔都有未合併的修改時會停止同步，請先比對兩份內容並手動調整成一致，再重試。無法讀取或同步規則檔時也會停止；兩端都尚未建立規則檔時會提示，仍可使用本裝置規則。
+- 請勿排除所選的規則檔本身，否則它無法跨裝置共用，外掛會顯示提示。關閉共用忽略檔案後，該檔案會回到一般檔案同步流程，除非另一條規則仍排除它。
+- 排除已同步檔案不會刪除任何一端的現有副本，也不會從 GitHub 歷史移除資料。重新納入後，若兩端內容不同，先手動比較並調整成一致，再執行一般同步；「覆蓋遠端」會暫時跳過尚未重新核對的檔案。
+- 要讓共用規則與保留機制在所有裝置生效，請先將每台裝置的外掛升級到支援此功能的版本。
 
 ## 🗑️ 刪除與重新命名同步
 

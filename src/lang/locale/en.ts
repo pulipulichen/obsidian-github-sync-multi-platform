@@ -3,6 +3,13 @@ import type { LangMap } from "../lang";
 
 
 const en: Partial<LangMap> = {
+  "排除同步": "Sync exclusions",
+  "本机排除规则": "Device-specific exclusion rules",
+  "每行一条 Git 忽略规则，仅保存在本机；任一规则来源排除即跳过。": "One Git ignore rule per line, stored on this device. A path is skipped if either source excludes it.",
+  "使用共享忽略文件": "Use shared ignore file",
+  "先同步并应用忽略文件，再处理其他文件；规则文件冲突时暂停同步。": "Sync and apply the ignore file before other files. Conflicts stop synchronization.",
+  "忽略文件路径": "Ignore file path",
+  "相对于 Vault 根目录；规则按文件所在目录解析。排除该文件会阻止跨设备共享。": "Relative to the Vault root. Rules are relative to the file's directory. Excluding this file prevents sharing it across devices.",
   "Fast sync": "Obsidian GitHub sync multi platform",
   "同步全部笔记(覆盖远端)": "Sync all notes (overwrite remote)",
   "同步全部笔记": "Sync all notes",

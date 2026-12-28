@@ -25,6 +25,8 @@ export interface SyncData {
   files: { [path: string]: FileState };
   pendingDeletes: { [path: string]: number };
   repository?: string;
+  excludedPaths?: { [path: string]: boolean };
+  ignoreFileState?: { path: string; content: string };
 }
 
 export default class FastSync extends Plugin {
@@ -37,6 +39,7 @@ export default class FastSync extends Plugin {
   // Only a real local "create" event may intentionally resurrect a deleted path.
   localCreations: Set<string> = new Set()
   deletionFlushPromise: Promise<void> | null = null
+  missingIgnoreNotice = false
   private autoSync = new AutoSyncScheduler(() => syncAllFilesImpl(this, true));
   private layoutReady = false;
   private startupTimer: number | null = null;
@@ -211,6 +214,8 @@ export default class FastSync extends Plugin {
       files: data.syncData?.files ?? {},
       pendingDeletes: data.syncData?.pendingDeletes ?? {},
       repository: data.syncData?.repository,
+      excludedPaths: data.syncData?.excludedPaths ?? {},
+      ignoreFileState: data.syncData?.ignoreFileState,
     };
     this.localCreations = new Set(Array.isArray(data.localCreations) ? data.localCreations.filter((path: unknown): path is string => typeof path === "string") : []);
   }
